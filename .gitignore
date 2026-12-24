@@ -1,1 +1,12 @@
 *.gz
+*.mol2
+*.sdf
+*.rms
+num_of_decoy.txt
+README.txt
+*.pdb
+*.data
+*.swp
+__pycache__/
+ligand/
+ranking_scoring/
