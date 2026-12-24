@@ -10,3 +10,4 @@ README.txt
 __pycache__/
 ligand/
 ranking_scoring/
+*.lst
