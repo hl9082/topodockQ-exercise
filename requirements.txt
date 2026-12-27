@@ -1,7 +1,7 @@
 # we need this to get the list of PDB 2007 IDs
 dgllife
 
-#DGL-LifeSci requires PyTorch and DGL
+#DGL-LifeSci requires PyTorch and DGL (Deep Graph Library)
 torch>=1.5.0
 
-dgl>=0.7.0
+dgl
