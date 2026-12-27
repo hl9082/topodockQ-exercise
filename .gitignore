@@ -12,3 +12,6 @@ ligand/
 ranking_scoring/
 *.lst
 *.crdownload
+*.2020
+*.pdf
+PDBbind-101.txt
