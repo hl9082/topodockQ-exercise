@@ -11,3 +11,4 @@ __pycache__/
 ligand/
 ranking_scoring/
 *.lst
+*.crdownload
