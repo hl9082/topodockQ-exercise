@@ -15,3 +15,4 @@ ranking_scoring/
 *.2020
 *.pdf
 PDBbind-101.txt
+venv/

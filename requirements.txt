@@ -1,1 +1,2 @@
+# we need this to get the list of PDB 2007 IDs
 dgllige
