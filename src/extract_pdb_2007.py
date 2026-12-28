@@ -1,3 +1,6 @@
+# dgl and dgllife both require PyTorch to function properly
+import torch
+
 from dgllife.data import PDBBind
 
 # This part automatically downloads pdbbind_v2007.tar.gz to ~/.dgl/pdbbind_v2007/
