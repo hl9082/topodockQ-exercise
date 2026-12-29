@@ -16,3 +16,6 @@ ranking_scoring/
 *.pdf
 PDBbind-101.txt
 venv/
+../train/
+../refined/
+../test/
