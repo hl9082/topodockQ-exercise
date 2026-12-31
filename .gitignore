@@ -16,6 +16,7 @@ ranking_scoring/
 *.pdf
 PDBbind-101.txt
 venv/
+data/2007/parsed_cache/
 ../train/
 ../refined/
 ../test/
