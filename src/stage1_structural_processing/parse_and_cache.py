@@ -1,5 +1,7 @@
 """Parse full PDBbind structures and cache heavy-atom coordinates.
 
+This is step 2 of milestone 1.
+
 The parser reads protein coordinates only from ``<pdb_id>_protein.pdb``. It
 never uses pocket files, so cached coordinates remain suitable for distance
 cutoffs up to 75 Angstroms. Ligands are read from the first available file in
@@ -9,6 +11,8 @@ Running this module writes one compressed NumPy archive per refined complex to
 ``data/2007/parsed_cache/`` and a ``quality_report.csv`` with atom counts,
 distance checks, and any parse failures. Quality warnings do not discard a
 successfully parsed complex.
+
+If nothing is printed, then the parsing is successful.
 """
 
 import csv
