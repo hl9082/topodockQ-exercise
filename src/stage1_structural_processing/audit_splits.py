@@ -1,304 +1,225 @@
-"""Verify and partition the PDBbind v.2007 Refined and Core datasets.
-This is the first step of stage 1.
-This module validates the PDBbind v.2007 dataset partition prior to coordinate
-processing. It verifies set cardinalities, parses experimental binding
-affinities into standardized pK (-log10 Kd or Ki) and Gibbs free energy
-(Delta G) values, checks for missing structural files or duplicate identifiers,
-and exports clean train/test metadata manifests.
+"""
+Author: Huy Le (hl9082)
+
+This is step 1 of the milestone.
+Validate refined complexes and add Delta G values to the train/test indexes.
+
 """
 
-from pathlib import Path
+import csv
+import math
 import re
-from typing import Set, Tuple
-import pandas as pd
+from pathlib import Path
+from typing import Dict, List, Tuple
 
 
-# Thermodynamic conversion factor at 298.15 K: -RT * ln(10) in kcal/mol
-PK_TO_KCAL_MOL: float = -1.364
+PK_TO_KCAL_MOL = -1.364
+EXPECTED_COMPLEX_COUNT = 1300
+PDB_ID_PATTERN = re.compile(r"[a-z0-9]{4}")
+REQUIRED_COLUMNS = {"pdb_id", "neg_log_kd_ki"}
 
 
-def parse_core_list(core_file_path: Path) -> Set[str]:
-    """Parses the CASF-2007 core set list file to extract PDB IDs.
-
+def read_index(path: Path) -> Tuple[List[str], List[Dict[str, str]]]:
+    """
+    Read an index CSV and reject missing labels and duplicate PDB IDs.
+    
+    
+    
     Args:
-        core_file_path: Path to `INDEX_core_data.2007`, `core_195.lst`, or an
-            equivalent core index file containing 4-character PDB identifiers.
+        path: Path to the index CSV file.
 
     Returns:
-        A set of lowercase 4-character PDB identifiers.
+        A tuple containing the list of fieldnames and the list of valid rows.
 
     Raises:
-        FileNotFoundError: If `core_file_path` does not exist.
-        ValueError: If malformed or duplicate PDB IDs are detected.
+        ValueError: If the CSV is malformed, missing required columns, or contains invalid data.
     """
-    if not core_file_path.is_file():
-        raise FileNotFoundError(f"Core list file not found: {core_file_path}")
+    with path.open("r", newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames is None:
+            raise ValueError(f"Index CSV has no header: {path}")
+        if len(reader.fieldnames) != len(set(reader.fieldnames)):
+            raise ValueError(f"Index CSV has duplicate column names: {path}")
+        missing_columns = REQUIRED_COLUMNS - set(reader.fieldnames)
+        if missing_columns:
+            raise ValueError(
+                f"Missing required columns in {path}: {sorted(missing_columns)}"
+            )
 
-    core_ids: Set[str] = set()
-    with core_file_path.open("r", encoding="utf-8") as handle:
-        for line_num, raw_line in enumerate(handle, start=1):
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
+        rows = []
+        seen_ids = set()
+        for line_number, row in enumerate(reader, start=2):
+            if None in row:
+                raise ValueError(f"Malformed CSV row at {path}:{line_number}")
 
-            # Extract the first whitespace-delimited token as the PDB ID
-            pdb_id = line.split()[0].lower()
-            if not re.fullmatch(r"[a-z0-9]{4}", pdb_id):
+            pdb_id = (row["pdb_id"] or "").strip().lower()
+            if not PDB_ID_PATTERN.fullmatch(pdb_id):
                 raise ValueError(
-                    f"Malformed PDB ID '{pdb_id}' at line {line_num} in "
-                    f"{core_file_path}"
+                    f"Invalid or missing PDB ID at {path}:{line_number}: "
+                    f"{row['pdb_id']!r}"
                 )
-
-            if pdb_id in core_ids:
-                raise ValueError(
-                    f"Duplicate PDB ID '{pdb_id}' found at line {line_num} in "
-                    f"{core_file_path}"
-                )
-            core_ids.add(pdb_id)
-
-    return core_ids
-
-
-def parse_refined_index(index_file_path: Path) -> pd.DataFrame:
-    """Parses PDBbind's `INDEX_refined_data.2007` file for affinities and metadata.
-
-    Expected standard PDBbind index line format:
-        `1a0q  2.00  1998  6.89  Kd=130nM      // 1a0q.pdf (ligand_name)`
-
-    Args:
-        index_file_path: Path to `INDEX_refined_data.2007`.
-
-    Returns:
-        A DataFrame indexed by `pdb_id` containing columns:
-            - `resolution` (float): X-ray crystal resolution in Angstroms.
-            - `release_year` (int): PDB release year.
-            - `affinity_pk` (float): Standardized -log10(Kd or Ki) value.
-            - `delta_g` (float): Estimated binding free energy in kcal/mol.
-            - `raw_affinity` (str): Original affinity string (e.g., 'Kd=130nM').
-
-    Raises:
-        FileNotFoundError: If `index_file_path` does not exist.
-        ValueError: If duplicate PDB IDs, unparseable rows, or missing/NaN
-            affinity values are encountered.
-    """
-    if not index_file_path.is_file():
-        raise FileNotFoundError(f"Refined index file not found: {index_file_path}")
-
-    records = []
-    seen_ids: Set[str] = set()
-
-    with index_file_path.open("r", encoding="utf-8") as handle:
-        for line_num, raw_line in enumerate(handle, start=1):
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-
-            # Strip trailing inline comments starting with '//'
-            data_part = line.split("//")[0].strip()
-            tokens = data_part.split()
-
-            if len(tokens) < 5:
-                raise ValueError(
-                    f"Insufficient columns at line {line_num} in "
-                    f"{index_file_path}: '{line}'"
-                )
-
-            pdb_id = tokens[0].lower()
-            if not re.fullmatch(r"[a-z0-9]{4}", pdb_id):
-                raise ValueError(
-                    f"Invalid PDB ID '{pdb_id}' at line {line_num} in "
-                    f"{index_file_path}"
-                )
-
             if pdb_id in seen_ids:
                 raise ValueError(
-                    f"Duplicate PDB ID '{pdb_id}' at line {line_num} in "
-                    f"{index_file_path}"
+                    f"Duplicate PDB ID {pdb_id!r} at {path}:{line_number}"
                 )
             seen_ids.add(pdb_id)
 
+            raw_label = (row["neg_log_kd_ki"] or "").strip()
+            if not raw_label:
+                raise ValueError(
+                    f"Missing neg_log_kd_ki label for {pdb_id} at "
+                    f"{path}:{line_number}"
+                )
             try:
-                resolution = float(tokens[1])
-                release_year = int(tokens[2])
-                affinity_pk = float(tokens[3])
+                label = float(raw_label)
             except ValueError as exc:
                 raise ValueError(
-                    f"Numeric parsing error for '{pdb_id}' at line {line_num}: "
-                    f"{exc}"
+                    f"Invalid neg_log_kd_ki label for {pdb_id} at "
+                    f"{path}:{line_number}: {raw_label!r}"
                 ) from exc
+            if not math.isfinite(label):
+                raise ValueError(
+                    f"Non-finite neg_log_kd_ki label for {pdb_id} at "
+                    f"{path}:{line_number}: {raw_label!r}"
+                )
 
-            raw_affinity = tokens[4]
-            delta_g = round(PK_TO_KCAL_MOL * affinity_pk, 4)
+            rows.append(row)
 
-            records.append(
-                {
-                    "pdb_id": pdb_id,
-                    "resolution": resolution,
-                    "release_year": release_year,
-                    "affinity_pk": affinity_pk,
-                    "delta_g": delta_g,
-                    "raw_affinity": raw_affinity,
-                }
-            )
-
-    df = pd.DataFrame(records)
-    if df.empty:
-        raise ValueError(f"No valid records parsed from {index_file_path}")
-
-    # Fail fast on any missing or NaN labels
-    if df[["pdb_id", "affinity_pk", "delta_g"]].isna().any().any():
-        bad_rows = df[df[["pdb_id", "affinity_pk", "delta_g"]].isna().any(axis=1)]
-        raise ValueError(f"Missing or NaN affinity labels detected:\n{bad_rows}")
-
-    return df.set_index("pdb_id")
+    return reader.fieldnames, rows
 
 
-def verify_structural_files(
-    pdb_ids: Set[str],
-    structures_root: Path,
-    protein_suffix: str = "_protein.pdb",
-    ligand_suffix: str = "_ligand.mol2",
+def validate_refined_complexes(
+    refined_dir: Path, indexes: Dict[Path, List[Dict[str, str]]]
 ) -> None:
-    """Verifies that every PDB ID has non-empty protein and ligand structure files.
-
+    """
+    Validate IDs, labels, and required files for every refined complex.
     Args:
-        pdb_ids: Set of 4-character lowercase PDB identifiers to check.
-        structures_root: Root directory containing per-complex subdirectories
-            (e.g., `structures_root / "1a0q" / "1a0q_protein.pdb"`).
-        protein_suffix: Expected filename suffix for the full protein file.
-        ligand_suffix: Expected filename suffix for the ligand file.
+        refined_dir: Path to the directory containing refined complexes.
+        indexes: Dictionary mapping index CSV paths to their parsed rows.
 
     Raises:
-        FileNotFoundError: If `structures_root` does not exist, or if any
-            complex directory, protein file, or ligand file is missing or empty.
+        FileNotFoundError: If the refined directory or required structure files are missing.
+        ValueError: If there are duplicate PDB IDs, missing labels, or other inconsistencies.
+    
+    
     """
-    if not structures_root.is_dir():
-        raise FileNotFoundError(
-            f"Structures root directory not found: {structures_root}"
-        )
+    if not refined_dir.is_dir():
+        raise FileNotFoundError(f"Refined directory not found: {refined_dir}")
 
-    missing_items = []
-    for pdb_id in sorted(pdb_ids):
-        complex_dir = structures_root / pdb_id
-        protein_file = complex_dir / f"{pdb_id}{protein_suffix}"
-        ligand_file = complex_dir / f"{pdb_id}{ligand_suffix}"
+    known_ids = {}
+    for path, rows in indexes.items():
+        for line_number, row in enumerate(rows, start=2):
+            pdb_id = row["pdb_id"].strip().lower()
+            if pdb_id in known_ids:
+                previous_path, previous_line = known_ids[pdb_id]
+                raise ValueError(
+                    f"Duplicate PDB ID {pdb_id!r} in {path}:{line_number}; "
+                    f"already present at {previous_path}:{previous_line}"
+                )
+            known_ids[pdb_id] = (path, line_number)
 
+    refined_dirs = {}
+    for complex_dir in refined_dir.iterdir():
         if not complex_dir.is_dir():
-            missing_items.append(f"{pdb_id}: missing directory {complex_dir}")
             continue
+        pdb_id = complex_dir.name.lower()
+        if not PDB_ID_PATTERN.fullmatch(pdb_id):
+            raise ValueError(f"Invalid refined complex directory: {complex_dir}")
+        if pdb_id in refined_dirs:
+            raise ValueError(
+                f"Duplicate refined PDB ID {pdb_id!r}: "
+                f"{refined_dirs[pdb_id]} and {complex_dir}"
+            )
+        refined_dirs[pdb_id] = complex_dir
 
-        if not protein_file.is_file() or protein_file.stat().st_size == 0:
-            missing_items.append(f"{pdb_id}: missing or empty {protein_file.name}")
-
-        if not ligand_file.is_file() or ligand_file.stat().st_size == 0:
-            missing_items.append(f"{pdb_id}: missing or empty {ligand_file.name}")
-
-    if missing_items:
-        preview = "\n  ".join(missing_items[:15])
-        extra = (
-            f"\n  ... and {len(missing_items) - 15} more."
-            if len(missing_items) > 15
-            else ""
-        )
-        raise FileNotFoundError(
-            f"Missing structural files for {len(missing_items)} entries:\n  "
-            f"{preview}{extra}"
+    if len(refined_dirs) != EXPECTED_COMPLEX_COUNT:
+        raise ValueError(
+            f"Expected {EXPECTED_COMPLEX_COUNT} refined complexes, "
+            f"found {len(refined_dirs)}"
         )
 
+    missing_labels = sorted(set(refined_dirs) - set(known_ids))
+    if missing_labels:
+        raise ValueError(
+            "Missing neg_log_kd_ki labels for refined PDB IDs: "
+            + ", ".join(missing_labels)
+        )
 
-def validate_and_partition_pdbbind2007(
-    refined_index_path: Path,
-    core_list_path: Path,
-    structures_root: Path,
-    protein_suffix: str = "_protein.pdb",
-    ligand_suffix: str = "_ligand.mol2",
-) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Executes all cardinality, affinity, and file-existence gates for PDBbind v.2007.
+    index_ids_without_directories = sorted(set(known_ids) - set(refined_dirs))
+    if index_ids_without_directories:
+        raise ValueError(
+            "Index PDB IDs missing from refined/: "
+            + ", ".join(index_ids_without_directories)
+        )
+
+    for pdb_id, complex_dir in refined_dirs.items():
+        required_files = (
+            complex_dir / f"{pdb_id}_protein.pdb",
+            complex_dir / f"{pdb_id}_ligand.mol2",
+        )
+        for required_file in required_files:
+            if not required_file.is_file() or required_file.stat().st_size == 0:
+                raise FileNotFoundError(
+                    f"Missing or empty required structure file: {required_file}"
+                )
+
+
+def add_delta_g(fieldnames: List[str], rows: List[Dict[str, str]]) -> None:
+    """
+    
+    Add Delta G values in place using the neg_log_kd_ki label.
 
     Args:
-        refined_index_path: Path to `INDEX_refined_data.2007`.
-        core_list_path: Path to the 195-complex CASF-2007 core index/list file.
-        structures_root: Directory containing extracted PDB complex folders.
-        protein_suffix: Expected filename suffix for the full protein file.
-        ligand_suffix: Expected filename suffix for the ligand file.
-
-    Returns:
-        A tuple `(train_df, test_df)` where:
-            - `train_df`: DataFrame of the 1,105 training complexes.
-            - `test_df`: DataFrame of the 195 core test complexes.
-
-    Raises:
-        AssertionError: If any partition count or subset condition fails.
-        FileNotFoundError: If required index or coordinate files are missing.
-        ValueError: If duplicate IDs or NaN affinities are detected.
+        fieldnames: List of CSV field names, which will be updated to include "delta_g" if not already present.
+        rows: List of dictionaries representing CSV rows, which will be updated in place with the calculated Delta G values.
     """
-    refined_df = parse_refined_index(refined_index_path)
-    core_195 = parse_core_list(core_list_path)
-    refined_1300 = set(refined_df.index)
 
-    # Gate 1: Verify exact partition counts and subset relationship
-    assert len(core_195) == 195, (
-        f"Expected 195 core complexes, found {len(core_195)}."
-    )
-    assert len(refined_1300) == 1300, (
-        f"Expected 1,300 refined complexes, found {len(refined_1300)}."
-    )
-    assert core_195.issubset(refined_1300), (
-        f"Core set is not a strict subset of the refined set. "
-        f"Orphan core IDs: {sorted(core_195 - refined_1300)}"
-    )
+    for row in rows:
+        label = float(row["neg_log_kd_ki"])
+        row["delta_g"] = f"{PK_TO_KCAL_MOL * label:.4f}"
+    if "delta_g" not in fieldnames:
+        fieldnames.append("delta_g")
 
-    train_1105 = refined_1300 - core_195
-    assert len(train_1105) == 1105, (
-        f"Expected 1,105 training complexes, found {len(train_1105)}."
-    )
 
-    # Gate 2: Fail fast if any protein or ligand coordinate file is missing
-    verify_structural_files(
-        pdb_ids=refined_1300,
-        structures_root=structures_root,
-        protein_suffix=protein_suffix,
-        ligand_suffix=ligand_suffix,
-    )
+def write_index(
+    path: Path, fieldnames: List[str], rows: List[Dict[str, str]]
+) -> None:
 
-    # Partition into clean train and test DataFrames
-    train_df = refined_df.loc[sorted(train_1105)].copy()
-    train_df["split"] = "train"
-    test_df = refined_df.loc[sorted(core_195)].copy()
-    test_df["split"] = "test"
-    return train_df, test_df
+    """
+    
+    Write the CSV index to the specified path.
+
+    Args:
+        path: Path to the output CSV file.
+        fieldnames: List of CSV field names.
+        rows: List of dictionaries representing CSV rows.
+    
+    
+    """
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
 
 def main() -> None:
-    """Runs the PDBbind v.2007 verification pipeline and saves split manifests."""
-    # Update these paths to match your local directory structure
-    base_dir = Path("././data/2007")
-    refined_index_path = base_dir / "INDEX_refined_data.2007"
-    core_list_path = base_dir / "INDEX_core_data.2007"
-    structures_root = base_dir / "complexes"
-    output_dir = base_dir / "manifests"
-    print("Starting PDBbind v.2007 partition and integrity verification...")
-    train_df, test_df = validate_and_partition_pdbbind2007(
-        refined_index_path=refined_index_path,
-        core_list_path=core_list_path,
-        structures_root=structures_root,
-        protein_suffix="_protein.pdb",
-        ligand_suffix="_ligand.mol2",
-    )
-    output_dir.mkdir(parents=True, exist_ok=True)
-    train_csv = output_dir / "pdbbind2007_train_1105.csv"
-    test_csv = output_dir / "pdbbind2007_core_195.csv"
-    train_df.to_csv(train_csv)
-    test_df.to_csv(test_csv)
-    print("All verification gates passed successfully!")
-    print(f"  - Refined set total : {len(train_df) + len(test_df)} complexes")
-    print(f"  - Train split saved : {len(train_df)} complexes -> {train_csv}")
-    print(f"  - Core test saved   : {len(test_df)} complexes -> {test_csv}")
-    print(
-        f"  - Affinity range    : {train_df['affinity_pk'].min():.2f} to "
-        f"{train_df['affinity_pk'].max():.2f} pK "
-        f"({test_df['delta_g'].min():.2f} to {test_df['delta_g'].max():.2f} "
-        f"kcal/mol in core)"
+    data_dir = Path(__file__).resolve().parents[2] / "data" / "2007"
+    train_path = data_dir / "train_index.csv"
+    test_path = data_dir / "test_index.csv"
+    refined_dir = data_dir / "refined"
+
+    train_fields, train_rows = read_index(train_path)
+    test_fields, test_rows = read_index(test_path)
+    validate_refined_complexes(
+        refined_dir,
+        {train_path: train_rows, test_path: test_rows},
     )
 
-if __name__ == "main":
+    add_delta_g(train_fields, train_rows)
+    add_delta_g(test_fields, test_rows)
+    write_index(train_path, train_fields, train_rows)
+    write_index(test_path, test_fields, test_rows)
+
+
+if __name__ == "__main__":
     main()
